@@ -41,6 +41,10 @@ target_compile_features(mercury_core INTERFACE cxx_std_20)
 
 add_subdirectory(src)
 
+if(MERCURY_BUILD_APPS)
+    add_subdirectory(apps)
+endif()
+
 if(MERCURY_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
