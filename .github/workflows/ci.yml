@@ -39,3 +39,26 @@ jobs:
         run: cmake --build --preset ${{ matrix.preset }}
       - name: Test
         run: ctest --preset ${{ matrix.preset }}
+
+  benchmarks:
+    name: benchmarks / ubuntu-24.04 / gcc
+    runs-on: ubuntu-24.04
+    env:
+      CXX: g++-14
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Raise socket buffer limits
+        run: sudo sysctl -w net.core.rmem_max=33554432 net.core.wmem_max=33554432
+      - name: Build
+        run: cmake --preset ci-release -DMERCURY_BUILD_TESTS=OFF && cmake --build --preset ci-release
+      - name: Run
+        run: |
+          {
+            echo "## Benchmarks ($(nproc) vCPU, $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs))"
+            for b in bench_parse bench_pipeline bench_loopback; do
+              echo; echo "### $b"; echo
+              ./build/ci-release/bench/$b
+            done
+          } | tee -a "$GITHUB_STEP_SUMMARY"

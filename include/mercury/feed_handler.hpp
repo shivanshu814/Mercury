@@ -63,6 +63,7 @@ public:
     [[nodiscard]] const MarketBook& book() const noexcept { return book_; }
     [[nodiscard]] const FeedSink& sink() const noexcept { return sink_; }
     [[nodiscard]] const SequencerStats& stats() const noexcept { return sequencer_.stats(); }
+    [[nodiscard]] std::uint64_t srtt_ns() const noexcept { return sequencer_.srtt_ns(); }
     [[nodiscard]] const net::RecoveryClientStats& recovery_stats() const noexcept { return recovery_.stats(); }
     [[nodiscard]] std::uint64_t first_packet_ns() const noexcept { return first_packet_ns_; }
     [[nodiscard]] std::uint64_t last_delivery_ns() const noexcept { return last_delivery_ns_; }
