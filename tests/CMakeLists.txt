@@ -12,6 +12,7 @@ add_executable(mercury_tests
     smoke.cpp
     test_parser.cpp
     test_sim.cpp
+    test_sequencer.cpp
 )
 target_link_libraries(mercury_tests PRIVATE mercury::core mercury_warnings GTest::gtest_main)
 gtest_discover_tests(mercury_tests DISCOVERY_TIMEOUT 60 PROPERTIES TIMEOUT 600)
