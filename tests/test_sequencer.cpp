@@ -275,3 +275,24 @@ TEST(SequencerRobustness, TruncatedAndGarbageDatagramsNeverApply) {
 }
 
 }  // namespace
+
+namespace {
+
+TEST_F(SequencerTest, ABusyRecoveryStreamPostponesRetries) {
+    feed(packet(1, 1), 0);
+    feed(packet(3, 1), 0);
+    feed(packet(6, 1), 0);
+    seq.poll(1'000);
+    ASSERT_EQ(recovery.requests.size(), 2u);
+    for (std::uint64_t t = 5'000; t <= 60'000; t += 5'000) {
+        if (t == 5'000) feed(packet(2, 1), t, Source::Recovery);
+        else feed(packet(1, 1), t, Source::Recovery);
+        seq.poll(t);
+    }
+    EXPECT_EQ(recovery.requests.size(), 2u) << "replies kept arriving, so nothing timed out";
+    EXPECT_TRUE(sink.losses.empty());
+    seq.poll(200'000);
+    EXPECT_EQ(recovery.requests.size(), 3u);
+}
+
+}  // namespace

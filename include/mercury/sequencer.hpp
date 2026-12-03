@@ -88,7 +88,12 @@ public:
             ++stats_.foreign_packets;
             return st;
         }
-        ++(src == Source::Live ? stats_.packets : stats_.recovery_packets);
+        if (src == Source::Live) {
+            ++stats_.packets;
+        } else {
+            ++stats_.recovery_packets;
+            last_recovery_ns_ = now_ns;
+        }
 
         if (v.carries_messages() && v.header.seq == next_ && high_ == next_) [[likely]] {
             for_each_message(v, [this](std::uint64_t s, const std::byte* p, std::uint16_t n) { deliver(s, p, n); });
@@ -282,8 +287,10 @@ private:
         }
     }
 
-    // Returns true if it gave up on the oldest hole.
+    // Returns true if it gave up on the oldest hole. While replies are still streaming in, the
+    // server is busy rather than deaf: a retry would only queue duplicate work behind it.
     bool retry_or_abandon(std::uint64_t now_ns) {
+        if (now_ns - last_recovery_ns_ < cfg_.request_timeout_ns) return false;
         const std::size_t sent = std::min(cursor_ + 1, holes_.size());
         for (std::size_t i = 0; i < sent; ++i) {
             Hole& h = holes_[i];
@@ -343,6 +350,7 @@ private:
     std::uint64_t frontier_;
     std::vector<Range> dead_;
     std::uint64_t next_retry_check_ = 0;
+    std::uint64_t last_recovery_ns_ = 0;
 
     SequencerStats stats_;
 };
