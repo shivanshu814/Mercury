@@ -16,6 +16,7 @@ add_executable(mercury_tests
     test_recovery.cpp
     test_order_book.cpp
     test_udp.cpp
+    test_recovery_link.cpp
 )
 target_link_libraries(mercury_tests PRIVATE mercury::net mercury_warnings GTest::gtest_main)
 gtest_discover_tests(mercury_tests DISCOVERY_TIMEOUT 60 PROPERTIES TIMEOUT 600)
