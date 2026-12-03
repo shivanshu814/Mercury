@@ -21,12 +21,12 @@ jobs:
           - { os: ubuntu-24.04, compiler: clang, cxx: clang++-18, preset: asan }
           - { os: ubuntu-24.04, compiler: clang, cxx: clang++-18, preset: tsan }
           - { os: ubuntu-24.04, compiler: gcc,   cxx: g++-14,     preset: ci-release }
-          - { os: macos-14,     compiler: clang, cxx: clang++,    preset: debug }
-          - { os: macos-14,     compiler: clang, cxx: clang++,    preset: ci-release }
+          - { os: macos-latest, compiler: clang, cxx: clang++,    preset: debug }
+          - { os: macos-latest, compiler: clang, cxx: clang++,    preset: ci-release }
     env:
       CXX: ${{ matrix.cxx }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install Ninja (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y ninja-build
