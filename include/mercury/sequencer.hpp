@@ -311,7 +311,7 @@ private:
         Hole& h = *--it;
         if (seq >= h.hi || h.attempts != 1 || h.sampled) return;
         h.sampled = true;
-        const std::uint64_t r = now_ns - h.sent_ns;
+        const std::uint64_t r = std::max<std::uint64_t>(now_ns - h.sent_ns, 1);
         if (srtt_ == 0) {
             srtt_ = r;
             rttvar_ = r / 2;

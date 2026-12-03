@@ -14,9 +14,14 @@ FeedHandler::FeedHandler(const FeedHandlerOptions& opts)
 std::size_t FeedHandler::poll_once(std::uint64_t now) {
     const std::uint64_t before = sequencer_.stats().delivered;
     std::size_t n = udp_.poll([&](std::span<const std::byte> d) { sequencer_.on_packet(d.data(), d.size(), now); });
-    n += recovery_.poll(now, [&](std::span<const std::byte> p) {
+    // A UDP batch can take long enough for a request made in it to be answered: re-read the clock
+    // so the reply is not stamped with the time the request was sent.
+    if (n > 0) now = now_ns();
+    const std::size_t replies = recovery_.poll(now, [&](std::span<const std::byte> p) {
         sequencer_.on_packet(p.data(), p.size(), now, Source::Recovery);
     });
+    if (replies > 0) now = now_ns();
+    n += replies;
     sequencer_.poll(now);
     if (n > 0 && first_packet_ns_ == 0) first_packet_ns_ = now;
     if (sequencer_.stats().delivered != before) last_delivery_ns_ = now;
