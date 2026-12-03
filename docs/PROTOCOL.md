@@ -9,13 +9,21 @@ integers in ticks; quantities are unsigned shares.
 
 ## Packet
 
+```mermaid
+---
+config:
+  packet:
+    bitsPerRow: 128
+---
+packet-beta
+0-63: "seq (u64)"
+64-95: "session (u32)"
+96-111: "count (u16)"
+112-119: "version"
+120-127: "flags"
 ```
- 0               8          12      14   15   16
- +---------------+-----------+-------+----+----+------------------------+
- | seq      (u64)| session   | count |ver |flag| messages ...           |
- |               |   (u32)   | (u16) |(u8)|(u8)|                        |
- +---------------+-----------+-------+----+----+------------------------+
-```
+
+Bit offsets; the header is 16 bytes and the messages follow it.
 
 | Field   | Meaning                                                                    |
 |---------|----------------------------------------------------------------------------|
@@ -43,10 +51,16 @@ heartbeat is the only way the client learns that it is behind.
 
 Every message starts with a 3-byte header:
 
-```
- +--------------+------+---------------------+
- | length (u16) | type | body ...            |
- +--------------+------+---------------------+
+```mermaid
+---
+config:
+  packet:
+    bitsPerRow: 64
+---
+packet-beta
+0-15: "length (u16)"
+16-23: "type"
+24-63: "body ..."
 ```
 
 `length` counts the whole message, header included. A receiver accepts a message **longer**
@@ -69,18 +83,23 @@ the instrument and side of the old order and loses its queue position.
 
 The client sends fixed 16-byte requests:
 
-```
- +--------------+------------+---------------+
- | session (u32)| count (u32)| seq (u64)     |
- +--------------+------------+---------------+
+```mermaid
+---
+config:
+  packet:
+    bitsPerRow: 128
+---
+packet-beta
+0-31: "session (u32)"
+32-63: "count (u32)"
+64-127: "seq (u64)"
 ```
 
 The server answers with ordinary packets, each framed by a `u16` length prefix:
 
-```
- +------------+--------------------------+------------+------------------ ...
- | len (u16)  | packet (len bytes)       | len (u16)  | packet
- +------------+--------------------------+------------+------------------ ...
+```mermaid
+flowchart LR
+    L1["len (u16)"] --> P1["packet (len bytes)"] --> L2["len (u16)"] --> P2["packet"] --> M["..."]
 ```
 
 The replies to one request cover `[seq, seq+count)` in order. Any part the server no longer
