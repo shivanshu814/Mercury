@@ -1,0 +1,80 @@
+{
+    "version": 6,
+    "configurePresets": [
+        {
+            "name": "base",
+            "hidden": true,
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/build/${presetName}"
+        },
+        {
+            "name": "debug",
+            "inherits": "base",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug"
+            }
+        },
+        {
+            "name": "asan",
+            "inherits": "base",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "MERCURY_SANITIZER": "address,undefined"
+            }
+        },
+        {
+            "name": "tsan",
+            "inherits": "base",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+                "MERCURY_SANITIZER": "thread"
+            }
+        },
+        {
+            "name": "release",
+            "inherits": "base",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "MERCURY_BUILD_BENCH": "ON",
+                "MERCURY_NATIVE": "ON"
+            }
+        },
+        {
+            "name": "ci-release",
+            "inherits": "base",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "MERCURY_BUILD_BENCH": "ON"
+            }
+        }
+    ],
+    "buildPresets": [
+        { "name": "debug", "configurePreset": "debug" },
+        { "name": "asan", "configurePreset": "asan" },
+        { "name": "tsan", "configurePreset": "tsan" },
+        { "name": "release", "configurePreset": "release" },
+        { "name": "ci-release", "configurePreset": "ci-release" }
+    ],
+    "testPresets": [
+        {
+            "name": "base-test",
+            "hidden": true,
+            "output": { "outputOnFailure": true }
+        },
+        { "name": "debug", "inherits": "base-test", "configurePreset": "debug" },
+        {
+            "name": "asan",
+            "inherits": "base-test",
+            "configurePreset": "asan",
+            "environment": { "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1" }
+        },
+        {
+            "name": "tsan",
+            "inherits": "base-test",
+            "configurePreset": "tsan",
+            "environment": { "TSAN_OPTIONS": "halt_on_error=1" }
+        },
+        { "name": "release", "inherits": "base-test", "configurePreset": "release" },
+        { "name": "ci-release", "inherits": "base-test", "configurePreset": "ci-release" }
+    ]
+}

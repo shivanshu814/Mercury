@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    name: ${{ matrix.os }} / ${{ matrix.compiler }} / ${{ matrix.preset }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, compiler: gcc,   cxx: g++-14,     preset: debug }
+          - { os: ubuntu-24.04, compiler: clang, cxx: clang++-18, preset: asan }
+          - { os: ubuntu-24.04, compiler: clang, cxx: clang++-18, preset: tsan }
+          - { os: ubuntu-24.04, compiler: gcc,   cxx: g++-14,     preset: ci-release }
+          - { os: macos-14,     compiler: clang, cxx: clang++,    preset: debug }
+          - { os: macos-14,     compiler: clang, cxx: clang++,    preset: ci-release }
+    env:
+      CXX: ${{ matrix.cxx }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ninja (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Install Ninja (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ninja
+      - name: Configure
+        run: cmake --preset ${{ matrix.preset }}
+      - name: Build
+        run: cmake --build --preset ${{ matrix.preset }}
+      - name: Test
+        run: ctest --preset ${{ matrix.preset }}
