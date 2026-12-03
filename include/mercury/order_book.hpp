@@ -21,60 +21,117 @@ struct Level {
     friend bool operator==(const Level&, const Level&) = default;
 };
 
-// Price levels of one side, sorted worst to best so the touch is at the back: most activity is
-// near the top, where inserts and erases move nothing.
+// One side as a price ladder: a dense array indexed by price - base, so add, cancel and execute
+// touch one 16-byte cell. Books cluster around the touch, so the ladder stays small; a price
+// outside it grows the array and re-centres. When the best level empties, the touch walks toward
+// worse prices to the next occupied cell.
 template <Side S>
 class BookSide {
 public:
-    void add(std::int64_t price, std::uint32_t qty) {
-        const auto i = position(price);
-        if (i < levels_.size() && levels_[i].price == price) {
-            levels_[i].qty += qty;
-            ++levels_[i].orders;
-        } else {
-            levels_.insert(levels_.begin() + static_cast<std::ptrdiff_t>(i), Level{price, qty, 1});
+    // false if price is further than kMaxTicks from the rest of the side.
+    bool add(std::int64_t price, std::uint32_t qty) {
+        if (!covers(price) && !fit(price)) [[unlikely]]
+            return false;
+        const std::size_t i = index(price);
+        Cell& c = cells_[i];
+        if (c.orders++ == 0) {
+            ++occupied_;
+            if (occupied_ == 1 || better_index(i, best_)) best_ = i;
         }
+        c.qty += qty;
+        return true;
     }
 
     // Removes qty shares at price; gone means the order left the book.
     bool reduce(std::int64_t price, std::uint32_t qty, bool gone) {
-        const auto i = position(price);
-        if (i >= levels_.size() || levels_[i].price != price) [[unlikely]]
+        if (!covers(price)) [[unlikely]]
             return false;
-        Level& l = levels_[i];
-        l.qty -= qty;
-        if (gone && --l.orders == 0) levels_.erase(levels_.begin() + static_cast<std::ptrdiff_t>(i));
+        const std::size_t i = index(price);
+        Cell& c = cells_[i];
+        if (c.orders == 0) [[unlikely]]
+            return false;
+        c.qty -= qty;
+        if (gone && --c.orders == 0) {
+            c.qty = 0;
+            if (--occupied_ > 0 && i == best_) best_ = next_worse(i);
+        }
         return true;
     }
 
     [[nodiscard]] std::optional<Level> best() const noexcept {
-        if (levels_.empty()) return std::nullopt;
-        return levels_.back();
+        if (occupied_ == 0) return std::nullopt;
+        return level_at(best_);
     }
 
-    // Level n counted from the touch (0 = best).
-    [[nodiscard]] const Level& level(std::size_t n) const noexcept { return levels_[levels_.size() - 1 - n]; }
-    [[nodiscard]] std::size_t depth() const noexcept { return levels_.size(); }
-    [[nodiscard]] const std::vector<Level>& levels() const noexcept { return levels_; }
+    [[nodiscard]] std::size_t depth() const noexcept { return occupied_; }
+
+    // Level n counted from the touch (0 = best). Walks the ladder: for inspection, not the hot path.
+    [[nodiscard]] Level level(std::size_t n) const noexcept {
+        std::size_t i = best_;
+        for (; n > 0; --n) i = next_worse(i);
+        return level_at(i);
+    }
+
+    // Every level, worst to best.
+    [[nodiscard]] std::vector<Level> levels() const {
+        std::vector<Level> out;
+        out.reserve(occupied_);
+        for (std::size_t n = occupied_; n > 0; --n) out.push_back(level(n - 1));
+        return out;
+    }
 
 private:
-    static constexpr bool worse(std::int64_t a, std::int64_t b) noexcept {
-        return S == Side::Buy ? a < b : a > b;
+    struct Cell {
+        std::uint64_t qty = 0;
+        std::uint32_t orders = 0;
+    };
+
+    static constexpr std::size_t kInitialTicks = 256;
+    static constexpr std::int64_t kMaxTicks = std::int64_t{1} << 20;
+
+    [[nodiscard]] bool covers(std::int64_t price) const noexcept {
+        return price >= base_ && static_cast<std::uint64_t>(price - base_) < cells_.size();
+    }
+    [[nodiscard]] std::size_t index(std::int64_t price) const noexcept {
+        return static_cast<std::size_t>(price - base_);
+    }
+    [[nodiscard]] Level level_at(std::size_t i) const noexcept {
+        return {base_ + static_cast<std::int64_t>(i), cells_[i].qty, cells_[i].orders};
+    }
+    static constexpr bool better_index(std::size_t a, std::size_t b) noexcept {
+        return S == Side::Buy ? a > b : a < b;
+    }
+    [[nodiscard]] std::size_t next_worse(std::size_t i) const noexcept {
+        do {
+            i = S == Side::Buy ? i - 1 : i + 1;
+        } while (cells_[i].orders == 0);
+        return i;
     }
 
-    // Index of the level at price, or where it would go.
-    [[nodiscard]] MERCURY_ALWAYS_INLINE std::size_t position(std::int64_t price) const noexcept {
-        std::size_t i = levels_.size();
-        for (std::size_t n = 0; n < 8 && i > 0; ++n, --i) {
-            if (!worse(price, levels_[i - 1].price)) return levels_[i - 1].price == price ? i - 1 : i;
+    bool fit(std::int64_t price) {
+        if (cells_.empty()) {
+            cells_.resize(kInitialTicks);
+            base_ = price - static_cast<std::int64_t>(kInitialTicks / 2);
+            return true;
         }
-        if (i == 0) return 0;
-        const auto it = std::lower_bound(levels_.begin(), levels_.begin() + static_cast<std::ptrdiff_t>(i), price,
-                                         [](const Level& l, std::int64_t p) { return worse(l.price, p); });
-        return static_cast<std::size_t>(it - levels_.begin());
+        if (price < base_ - kMaxTicks || price > base_ + kMaxTicks) return false;
+        const std::int64_t lo = std::min(price, base_);
+        const std::int64_t hi = std::max(price, base_ + static_cast<std::int64_t>(cells_.size()) - 1);
+        std::size_t size = cells_.size();
+        while (static_cast<std::int64_t>(size) < 2 * (hi - lo + 1)) size *= 2;
+        const std::int64_t new_base = lo - (static_cast<std::int64_t>(size) - (hi - lo + 1)) / 2;
+        std::vector<Cell> grown(size);
+        std::copy(cells_.begin(), cells_.end(), grown.begin() + (base_ - new_base));
+        best_ += static_cast<std::size_t>(base_ - new_base);
+        cells_ = std::move(grown);
+        base_ = new_base;
+        return true;
     }
 
-    std::vector<Level> levels_;
+    std::vector<Cell> cells_;
+    std::int64_t base_ = 0;
+    std::size_t best_ = 0;
+    std::size_t occupied_ = 0;
 };
 
 struct InstrumentBook {
@@ -112,7 +169,10 @@ public:
             ++stats_.duplicate_orders;
             return;
         }
-        add_level(book(m.instrument), m.side, m.price, m.qty);
+        if (!add_level(book(m.instrument), m.side, m.price, m.qty)) [[unlikely]] {
+            orders_.erase(m.order_id);
+            ++stats_.rejected;
+        }
     }
 
     void on(const OrderExecuted& m) {
@@ -151,7 +211,10 @@ public:
             ++stats_.duplicate_orders;
             return;
         }
-        add_level(books_[old.instrument], old.side, m.price, m.qty);
+        if (!add_level(books_[old.instrument], old.side, m.price, m.qty)) [[unlikely]] {
+            orders_.erase(m.new_order_id);
+            ++stats_.rejected;
+        }
     }
 
     void on(const Trade&) { ++stats_.trades; }
@@ -191,9 +254,8 @@ private:
         return books_[id];
     }
 
-    static void add_level(InstrumentBook& b, Side side, std::int64_t price, std::uint32_t qty) {
-        if (side == Side::Buy) b.bids.add(price, qty);
-        else b.asks.add(price, qty);
+    static bool add_level(InstrumentBook& b, Side side, std::int64_t price, std::uint32_t qty) {
+        return side == Side::Buy ? b.bids.add(price, qty) : b.asks.add(price, qty);
     }
 
     void remove_level(const Order& o, std::uint32_t qty, bool gone) {

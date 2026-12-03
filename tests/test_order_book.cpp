@@ -98,6 +98,9 @@ TEST(MarketBook, CountsMessagesForUnknownOrdersInsteadOfApplyingThem) {
     EXPECT_EQ(b.stats().duplicate_orders, 1u);
     b.on(AddOrder{0, 2, 0, 11, 10, static_cast<Side>('Z')});
     EXPECT_EQ(b.stats().rejected, 1u);
+    b.on(AddOrder{0, 3, 0, 1'000'000'000'000'000, 10, Side::Buy});
+    EXPECT_EQ(b.stats().rejected, 2u) << "a wild price must not grow the ladder without bound";
+    EXPECT_EQ(b.live_orders(), 1u);
 }
 
 // Reference book on std::map, written for obviousness rather than speed.
@@ -151,6 +154,19 @@ struct RefBook {
     void on(const Trade&) {}
 };
 
+TEST(MarketBook, LadderGrowsAndRecentresBothWays) {
+    MarketBook b;
+    std::uint64_t id = 1;
+    for (std::int64_t p : {1'000, 5'000, 200, 9'000, 1'000}) b.on(AddOrder{0, id++, 0, p, 1, Side::Sell});
+    const auto* ib = b.instrument(0);
+    EXPECT_EQ(ib->asks.depth(), 4u);
+    EXPECT_EQ(ib->asks.best()->price, 200);
+    EXPECT_EQ(ib->asks.level(1), (Level{1'000, 2, 2}));
+    EXPECT_EQ(ib->asks.level(3).price, 9'000);
+    b.on(OrderDelete{0, 3});
+    EXPECT_EQ(ib->asks.best(), (Level{1'000, 2, 2}));
+}
+
 TEST(MarketBook, AgreesWithAReferenceBookOnGeneratedFlow) {
     const auto j = sim::generate({.seed = 17, .messages = 200'000, .instruments = 16, .target_live_orders = 5'000});
     MarketBook book;
@@ -166,12 +182,12 @@ TEST(MarketBook, AgreesWithAReferenceBookOnGeneratedFlow) {
     for (std::uint32_t i = 0; i < book.instruments(); ++i) {
         const auto* ib = book.instrument(i);
         for (std::size_t n = 0; n < ib->bids.depth(); ++n, ++levels) {
-            const Level& l = ib->bids.level(n);
+            const Level l = ib->bids.level(n);
             EXPECT_EQ(l, ref.levels.at({i, 'B', l.price}));
             if (n > 0) EXPECT_LT(l.price, ib->bids.level(n - 1).price);
         }
         for (std::size_t n = 0; n < ib->asks.depth(); ++n, ++levels) {
-            const Level& l = ib->asks.level(n);
+            const Level l = ib->asks.level(n);
             EXPECT_EQ(l, ref.levels.at({i, 'S', l.price}));
             if (n > 0) EXPECT_GT(l.price, ib->asks.level(n - 1).price);
         }
