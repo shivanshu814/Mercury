@@ -39,6 +39,8 @@ add_library(mercury::core ALIAS mercury_core)
 target_include_directories(mercury_core INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(mercury_core INTERFACE cxx_std_20)
 
+add_subdirectory(src)
+
 if(MERCURY_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
