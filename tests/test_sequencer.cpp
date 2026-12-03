@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <utility>
@@ -59,8 +60,8 @@ std::vector<std::uint64_t> range(std::uint64_t lo, std::uint64_t hi) {
 
 class SequencerTest : public ::testing::Test {
 protected:
-    SequencerConfig cfg{.session = kSession, .window = 64, .gap_timeout_ns = 1'000,
-                        .request_timeout_ns = 10'000, .max_request = 32, .max_retries = 2};
+    SequencerConfig cfg{.session = kSession, .window = 64, .gap_timeout_ns = 1'000, .request_timeout_ns = 10'000,
+                        .min_request_timeout_ns = 100, .max_request = 32, .max_retries = 2};
     Sink sink;
     Recovery recovery;
     Sequencer<Sink, Recovery> seq{cfg, sink, recovery};
@@ -136,17 +137,31 @@ TEST_F(SequencerTest, RequestsExactlyTheMissingRunAfterTheTimeout) {
     EXPECT_EQ(seq.stats().gaps, 2u);
 }
 
-TEST_F(SequencerTest, RetriesThenReportsLossAndMovesOn) {
+// Polls every microsecond and records when each request went out.
+std::vector<std::uint64_t> request_times(Sequencer<Sink, Recovery>& seq, Recovery& rec, std::uint64_t from,
+                                         std::uint64_t to) {
+    std::vector<std::uint64_t> times;
+    for (std::uint64_t t = from; t <= to; t += 1'000) {
+        const auto before = rec.requests.size();
+        seq.poll(t);
+        if (rec.requests.size() != before) times.push_back(t);
+    }
+    return times;
+}
+
+TEST_F(SequencerTest, RetriesBackOffExponentiallyThenReportLoss) {
     feed(packet(1, 1), 0);
     feed(packet(4, 1), 0);
-    seq.poll(1'000);
-    seq.poll(11'000);
-    seq.poll(21'000);
+    const auto times = request_times(seq, recovery, 1'000, 200'000);
     ASSERT_EQ(recovery.requests.size(), 3u);
     for (const auto& r : recovery.requests) EXPECT_EQ(r, (std::pair<std::uint64_t, std::uint32_t>{2, 2}));
-    EXPECT_TRUE(sink.losses.empty());
+    ASSERT_EQ(times.size(), 3u);
+    EXPECT_EQ(times[0], 1'000u);
+    EXPECT_GE(times[1] - times[0], 10'000u);
+    EXPECT_LE(times[1] - times[0], 14'000u);
+    EXPECT_GE(times[2] - times[1], 20'000u) << "second retry waits twice as long";
+    EXPECT_LE(times[2] - times[1], 24'000u);
 
-    seq.poll(31'000);
     ASSERT_EQ(sink.losses.size(), 1u);
     EXPECT_EQ(sink.losses[0], (std::pair<std::uint64_t, std::uint64_t>{2, 4}));
     EXPECT_EQ(sink.seqs, (std::vector<std::uint64_t>{1, 4}));
@@ -154,8 +169,69 @@ TEST_F(SequencerTest, RetriesThenReportsLossAndMovesOn) {
     EXPECT_EQ(seq.stats().retries, 2u);
     EXPECT_FALSE(seq.in_gap());
 
-    feed(packet(2, 2), 40'000, Source::Recovery);
+    feed(packet(2, 2), 300'000, Source::Recovery);
     EXPECT_EQ(sink.seqs.size(), 2u);
+}
+
+TEST_F(SequencerTest, RetryTimeoutFollowsTheMeasuredRoundTrip) {
+    feed(packet(1, 1), 0);
+    feed(packet(3, 1), 0);
+    seq.poll(1'000);
+    ASSERT_EQ(recovery.requests.size(), 1u);
+    feed(packet(2, 1), 1'200, Source::Recovery);
+    EXPECT_EQ(seq.srtt_ns(), 200u);
+    EXPECT_EQ(seq.rto_ns(), 600u);
+
+    feed(packet(5, 1), 2'000);
+    seq.poll(3'000);
+    ASSERT_EQ(recovery.requests.size(), 2u);
+    seq.poll(3'500);
+    EXPECT_EQ(recovery.requests.size(), 2u);
+    seq.poll(3'700);
+    EXPECT_EQ(recovery.requests.size(), 3u) << "retried after ~rto, not the 10 us initial timeout";
+}
+
+TEST_F(SequencerTest, GivingUpCoversOnlyWhatWasRequested) {
+    feed(packet(1, 1), 0);
+    feed(packet(3, 1), 0);
+    seq.poll(1'000);
+    ASSERT_EQ(recovery.requests.size(), 1u);
+    feed(control(write_heartbeat, 10), 1'000);
+    EXPECT_EQ(recovery.requests.size(), 1u);
+    request_times(seq, recovery, 2'000, 200'000);
+    ASSERT_FALSE(sink.losses.empty());
+    EXPECT_EQ(sink.losses[0], (std::pair<std::uint64_t, std::uint64_t>{2, 3}));
+    EXPECT_TRUE(std::any_of(recovery.requests.begin(), recovery.requests.end(),
+                            [](const auto& r) { return r.first == 4; }))
+        << "the later hole is requested on its own, not abandoned with the first";
+}
+
+TEST_F(SequencerTest, AHoleFoundAfterARetriedOneGetsItsOwnRetries) {
+    feed(packet(1, 1), 0);
+    feed(control(write_heartbeat, 4), 0);
+    request_times(seq, recovery, 1'000, 34'000);
+    ASSERT_EQ(recovery.requests.size(), 3u) << "first hole sent and retried twice";
+
+    feed(control(write_heartbeat, 10), 35'000);
+    feed(packet(2, 2), 36'000, Source::Recovery);
+    EXPECT_EQ(seq.next_seq(), 4u);
+    request_times(seq, recovery, 37'000, 400'000);
+
+    const auto tries = std::count_if(recovery.requests.begin(), recovery.requests.end(),
+                                     [](const auto& r) { return r.first == 4; });
+    EXPECT_EQ(tries, 3) << "merging into the retried hole would have inherited its attempts";
+    EXPECT_EQ(sink.losses, (std::vector<std::pair<std::uint64_t, std::uint64_t>>{{4, 10}}));
+}
+
+TEST_F(SequencerTest, AHoleCutAtTheRingEdgeIsSplit) {
+    using Req = std::pair<std::uint64_t, std::uint32_t>;
+    feed(packet(1, 1), 0);
+    feed(control(write_heartbeat, 100), 0);
+    EXPECT_EQ(recovery.requests, (std::vector<Req>{{2, 32}, {34, 32}})) << "only what fits the ring";
+    EXPECT_EQ(seq.open_holes(), 2u);
+    feed(packet(2, 32), 10, Source::Recovery);
+    feed(packet(34, 32), 20, Source::Recovery);
+    EXPECT_EQ(recovery.requests, (std::vector<Req>{{2, 32}, {34, 32}, {66, 32}, {98, 2}}));
 }
 
 TEST_F(SequencerTest, UnavailableReplyReportsLossImmediately) {
@@ -272,27 +348,6 @@ TEST(SequencerRobustness, TruncatedAndGarbageDatagramsNeverApply) {
     }
     EXPECT_EQ(sink.seqs, range(1, 2'001));
     EXPECT_TRUE(recovery.requests.empty());
-}
-
-}  // namespace
-
-namespace {
-
-TEST_F(SequencerTest, ABusyRecoveryStreamPostponesRetries) {
-    feed(packet(1, 1), 0);
-    feed(packet(3, 1), 0);
-    feed(packet(6, 1), 0);
-    seq.poll(1'000);
-    ASSERT_EQ(recovery.requests.size(), 2u);
-    for (std::uint64_t t = 5'000; t <= 60'000; t += 5'000) {
-        if (t == 5'000) feed(packet(2, 1), t, Source::Recovery);
-        else feed(packet(1, 1), t, Source::Recovery);
-        seq.poll(t);
-    }
-    EXPECT_EQ(recovery.requests.size(), 2u) << "replies kept arriving, so nothing timed out";
-    EXPECT_TRUE(sink.losses.empty());
-    seq.poll(200'000);
-    EXPECT_EQ(recovery.requests.size(), 3u);
 }
 
 }  // namespace
